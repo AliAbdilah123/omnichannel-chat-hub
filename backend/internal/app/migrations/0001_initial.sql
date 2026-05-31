@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS channels (
     UNIQUE(provider, external_id)
 );
 
+CREATE TABLE IF NOT EXISTS channel_sessions (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    qr_code TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    FOREIGN KEY(channel_id) REFERENCES channels(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS contacts (
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL,

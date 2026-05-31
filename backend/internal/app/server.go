@@ -35,8 +35,9 @@ type contextKey string
 const currentUserKey contextKey = "current_user"
 
 type Server struct {
-	db   *sql.DB
-	repo *Repository
+	db                   *sql.DB
+	repo                 *Repository
+	internalWebhookToken string
 }
 
 type healthResponse struct {
@@ -60,7 +61,7 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 
-	server := &Server{db: db, repo: NewRepository(db)}
+	server := &Server{db: db, repo: NewRepository(db), internalWebhookToken: cfg.InternalWebhookToken}
 	if err := server.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -82,6 +83,10 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}))))
+	mux.Handle("GET /api/v1/channels", s.authRequired(http.HandlerFunc(s.handleListChannels)))
+	mux.Handle("POST /api/v1/channels/whatsapp-baileys/session/start", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleStartBaileysSession))))
+	mux.Handle("GET /api/v1/channels/whatsapp-baileys/session/{id}", s.authRequired(http.HandlerFunc(s.handleGetBaileysSession)))
+	mux.Handle("DELETE /api/v1/channels/{id}", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleDisconnectChannel))))
 	return mux
 }
 
@@ -157,6 +162,89 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(sanitizeUser(user))
+}
+
+func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
+	channels, err := s.repo.ListChannels(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list channels", http.StatusInternalServerError)
+		return
+	}
+	type channelResponse struct {
+		ID          string `json:"id"`
+		Provider    string `json:"provider"`
+		DisplayName string `json:"display_name"`
+		Status      string `json:"status"`
+	}
+	out := struct {
+		Channels []channelResponse `json:"channels"`
+	}{Channels: make([]channelResponse, 0, len(channels))}
+	for _, c := range channels {
+		out.Channels = append(out.Channels, channelResponse{ID: c.ID, Provider: c.Provider, DisplayName: c.DisplayName, Status: c.Status})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) handleStartBaileysSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DisplayName string `json:"display_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.DisplayName) == "" {
+		req.DisplayName = "WhatsApp"
+	}
+	var channelID, sessionID string
+	if err := s.db.QueryRowContext(r.Context(), `SELECT 'ch_' || lower(hex(randomblob(8))), 'wabs_' || lower(hex(randomblob(8)))`).Scan(&channelID, &sessionID); err != nil {
+		http.Error(w, "failed to generate ids", http.StatusInternalServerError)
+		return
+	}
+	if err := s.repo.CreateChannel(r.Context(), Channel{ID: channelID, Provider: "whatsapp_baileys", ExternalID: sessionID, DisplayName: req.DisplayName, Status: "connecting"}); err != nil {
+		http.Error(w, "failed to create channel", http.StatusInternalServerError)
+		return
+	}
+	qrCode := "mock-qr-" + sessionID
+	if err := s.repo.CreateChannelSession(r.Context(), ChannelSession{ID: sessionID, ChannelID: channelID, Provider: "whatsapp_baileys", Status: "qr_pending", QRCode: qrCode}); err != nil {
+		http.Error(w, "failed to create session", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"channel": map[string]any{"id": channelID, "provider": "whatsapp_baileys", "display_name": req.DisplayName, "status": "connecting"},
+		"session": map[string]any{"id": sessionID, "status": "qr_pending", "qr_code": qrCode, "poll_url": "/api/v1/channels/whatsapp-baileys/session/" + sessionID},
+	})
+}
+
+func (s *Server) handleGetBaileysSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("id")
+	if strings.TrimSpace(sessionID) == "" {
+		http.Error(w, "session id required", http.StatusBadRequest)
+		return
+	}
+	session, err := s.repo.GetChannelSession(r.Context(), sessionID)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": session.ID, "status": session.Status, "qr_code": session.QRCode, "poll_url": "/api/v1/channels/whatsapp-baileys/session/" + session.ID})
+}
+
+func (s *Server) handleDisconnectChannel(w http.ResponseWriter, r *http.Request) {
+	channelID := r.PathValue("id")
+	if strings.TrimSpace(channelID) == "" {
+		http.Error(w, "channel id required", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.DisconnectChannel(r.Context(), channelID); err != nil {
+		http.Error(w, "failed to disconnect channel", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) authRequired(next http.Handler) http.Handler {

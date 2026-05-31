@@ -31,6 +31,14 @@ type Channel struct {
 	Status      string
 }
 
+type ChannelSession struct {
+	ID        string
+	ChannelID string
+	Provider  string
+	Status    string
+	QRCode    string
+}
+
 type Contact struct {
 	ID          string
 	Provider    string
@@ -98,6 +106,78 @@ func (r *Repository) CreateChannel(ctx context.Context, c Channel) error {
 		VALUES (?, ?, ?, ?, ?)
 	`, c.ID, c.Provider, c.ExternalID, c.DisplayName, c.Status)
 	return wrapConstraintErr("create channel", err)
+}
+
+func (r *Repository) ListChannels(ctx context.Context) ([]Channel, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, provider, external_id, display_name, status
+		FROM channels
+		ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list channels: %w", err)
+	}
+	defer rows.Close()
+	channels := make([]Channel, 0)
+	for rows.Next() {
+		var c Channel
+		if err := rows.Scan(&c.ID, &c.Provider, &c.ExternalID, &c.DisplayName, &c.Status); err != nil {
+			return nil, fmt.Errorf("scan channel: %w", err)
+		}
+		channels = append(channels, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list channels rows: %w", err)
+	}
+	return channels, nil
+}
+
+func (r *Repository) CreateChannelSession(ctx context.Context, s ChannelSession) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO channel_sessions (id, channel_id, provider, status, qr_code)
+		VALUES (?, ?, ?, ?, ?)
+	`, s.ID, s.ChannelID, s.Provider, s.Status, nullIfEmpty(s.QRCode))
+	return wrapConstraintErr("create channel session", err)
+}
+
+func (r *Repository) GetChannelSession(ctx context.Context, sessionID string) (ChannelSession, error) {
+	var s ChannelSession
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, channel_id, provider, status, COALESCE(qr_code, '')
+		FROM channel_sessions
+		WHERE id = ?
+	`, sessionID).Scan(&s.ID, &s.ChannelID, &s.Provider, &s.Status, &s.QRCode)
+	if err != nil {
+		return ChannelSession{}, fmt.Errorf("get channel session: %w", err)
+	}
+	return s, nil
+}
+
+func (r *Repository) UpdateChannelStatus(ctx context.Context, channelID, status string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE channels
+		SET status = ?, updated_at = (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+		WHERE id = ?
+	`, status, channelID)
+	if err != nil {
+		return fmt.Errorf("update channel status: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) DisconnectChannel(ctx context.Context, channelID string) error {
+	if err := r.UpdateChannelStatus(ctx, channelID, "inactive"); err != nil {
+		return err
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE channel_sessions
+		SET status = 'disconnected', updated_at = (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+		WHERE channel_id = ?
+	`, channelID)
+	if err != nil {
+		return fmt.Errorf("disconnect channel sessions: %w", err)
+	}
+	return nil
 }
 
 func (r *Repository) CreateContact(ctx context.Context, c Contact) error {
