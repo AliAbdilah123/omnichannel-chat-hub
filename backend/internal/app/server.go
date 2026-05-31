@@ -388,6 +388,7 @@ func (s *Server) handleDisconnectChannel(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDevInboundWebhook(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Provider               string `json:"provider"`
 		ChannelExternalID      string `json:"channel_external_id"`
 		ChannelDisplayName     string `json:"channel_display_name"`
 		ContactExternalID      string `json:"contact_external_id"`
@@ -419,6 +420,7 @@ func (s *Server) handleDevInboundWebhook(w http.ResponseWriter, r *http.Request)
 	}
 
 	msgID, err := s.repo.IngestDevInboundMessage(r.Context(), DevInboundMessageInput{
+		Provider:               req.Provider,
 		ChannelExternalID:      req.ChannelExternalID,
 		ChannelDisplayName:     req.ChannelDisplayName,
 		ContactExternalID:      req.ContactExternalID,

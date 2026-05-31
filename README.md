@@ -30,6 +30,7 @@ scripts/     Helper scripts
 cp .env.example .env
 make install
 make test
+make e2e
 make build
 ```
 
@@ -76,16 +77,28 @@ WORKER_INTERNAL_SECRET=dev-secret \
 Real mode uses Baileys multi-file auth state in `BAILEYS_AUTH_DIR/<session-id>/`, emits QR/status updates, and automatically reconnects unless WhatsApp reports the session is logged out.
 
 
+## E2E MVP verification
+
+Run the end-to-end MVP smoke suite with one command:
+
+```bash
+make e2e
+```
+
+The suite runs in-process against a temporary SQLite database and a fake Baileys worker HTTP server. It verifies login, dev inbound WhatsApp injection, inbox/timeline display data, assignment/status updates, outbound reply delivery through the worker mock, and mocked Baileys QR session status polling. Failures include the HTTP method/path, status code, and response body so the broken step is actionable.
+
 ## API
 
 - `GET /api/v1/health` returns backend and SQLite connectivity status.
 - `POST /api/v1/webhooks/dev/inbound` injects a local inbound test message and creates normalized records (`channels`, `contacts`, `conversations`, `messages`).
   - Disabled by default; enable only for local/dev via `ENABLE_DEV_WEBHOOKS=true`.
   - Requires authenticated admin/owner bearer token.
+  - `provider` defaults to `dev`; use `whatsapp_baileys` with a Baileys session id in `channel_external_id` when you need to test outbound reply wiring against the mock worker.
   - Minimum payload:
 
 ```json
 {
+  "provider": "dev",
   "channel_external_id": "dev-wa-1",
   "contact_external_id": "15551234567",
   "message_external_id": "msg-1",

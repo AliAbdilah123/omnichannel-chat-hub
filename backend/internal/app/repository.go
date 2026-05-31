@@ -110,6 +110,7 @@ type AuthUser struct {
 }
 
 type DevInboundMessageInput struct {
+	Provider               string
 	ChannelExternalID      string
 	ChannelDisplayName     string
 	ContactExternalID      string
@@ -547,14 +548,21 @@ func (r *Repository) IngestDevInboundMessage(ctx context.Context, in DevInboundM
 		return "", fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	provider := strings.TrimSpace(in.Provider)
+	if provider == "" {
+		provider = "dev"
+	}
+	if provider != "dev" && provider != whatsappBaileysProvider {
+		return "", fmt.Errorf("unsupported dev inbound provider: %s", provider)
+	}
 
 	var channelID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM channels WHERE provider='dev' AND external_id=? LIMIT 1`, in.ChannelExternalID).Scan(&channelID)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM channels WHERE provider=? AND external_id=? LIMIT 1`, provider, in.ChannelExternalID).Scan(&channelID)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.QueryRowContext(ctx, `SELECT 'ch_' || lower(hex(randomblob(8)))`).Scan(&channelID); err != nil {
 			return "", fmt.Errorf("generate channel id: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO channels (id, provider, external_id, display_name, status) VALUES (?, 'dev', ?, ?, 'active')`, channelID, in.ChannelExternalID, in.ChannelDisplayName); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO channels (id, provider, external_id, display_name, status) VALUES (?, ?, ?, ?, 'active')`, channelID, provider, in.ChannelExternalID, in.ChannelDisplayName); err != nil {
 			return "", fmt.Errorf("insert channel: %w", err)
 		}
 	} else if err != nil {
@@ -562,33 +570,20 @@ func (r *Repository) IngestDevInboundMessage(ctx context.Context, in DevInboundM
 	}
 
 	var contactID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM contacts WHERE provider='dev' AND external_id=? LIMIT 1`, in.ContactExternalID).Scan(&contactID)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM contacts WHERE provider=? AND external_id=? LIMIT 1`, provider, in.ContactExternalID).Scan(&contactID)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.QueryRowContext(ctx, `SELECT 'ct_' || lower(hex(randomblob(8)))`).Scan(&contactID); err != nil {
 			return "", fmt.Errorf("generate contact id: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO contacts (id, provider, external_id, display_name, phone) VALUES (?, 'dev', ?, ?, ?)`, contactID, in.ContactExternalID, in.ContactDisplayName, in.ContactExternalID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO contacts (id, provider, external_id, display_name, phone) VALUES (?, ?, ?, ?, ?)`, contactID, provider, in.ContactExternalID, in.ContactDisplayName, in.ContactExternalID); err != nil {
 			return "", fmt.Errorf("insert contact: %w", err)
 		}
 	} else if err != nil {
 		return "", fmt.Errorf("find contact: %w", err)
 	}
 
-	var conversationID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE provider='dev' AND external_id=? LIMIT 1`, in.ConversationExternalID).Scan(&conversationID)
-	if errors.Is(err, sql.ErrNoRows) {
-		if err := tx.QueryRowContext(ctx, `SELECT 'cv_' || lower(hex(randomblob(8)))`).Scan(&conversationID); err != nil {
-			return "", fmt.Errorf("generate conversation id: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO conversations (id, provider, external_id, channel_id, contact_id, status) VALUES (?, 'dev', ?, ?, ?, 'open')`, conversationID, in.ConversationExternalID, channelID, contactID); err != nil {
-			return "", fmt.Errorf("insert conversation: %w", err)
-		}
-	} else if err != nil {
-		return "", fmt.Errorf("find conversation: %w", err)
-	}
-
 	var existingMessageID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM messages WHERE provider='dev' AND external_id=? LIMIT 1`, in.MessageExternalID).Scan(&existingMessageID)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM messages WHERE provider=? AND external_id=? LIMIT 1`, provider, in.MessageExternalID).Scan(&existingMessageID)
 	if err == nil {
 		if err := tx.Commit(); err != nil {
 			return "", fmt.Errorf("commit existing message: %w", err)
@@ -599,11 +594,28 @@ func (r *Repository) IngestDevInboundMessage(ctx context.Context, in DevInboundM
 		return "", fmt.Errorf("find message: %w", err)
 	}
 
+	var conversationID string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE provider=? AND external_id=? LIMIT 1`, provider, in.ConversationExternalID).Scan(&conversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT 'cv_' || lower(hex(randomblob(8)))`).Scan(&conversationID); err != nil {
+			return "", fmt.Errorf("generate conversation id: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversations (id, provider, external_id, channel_id, contact_id, status, unread_count, last_message_at) VALUES (?, ?, ?, ?, ?, 'open', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`, conversationID, provider, in.ConversationExternalID, channelID, contactID); err != nil {
+			return "", fmt.Errorf("insert conversation: %w", err)
+		}
+	} else if err != nil {
+		return "", fmt.Errorf("find conversation: %w", err)
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET unread_count = unread_count + 1, last_message_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`, conversationID); err != nil {
+			return "", fmt.Errorf("update conversation unread count: %w", err)
+		}
+	}
+
 	var messageID string
 	if err := tx.QueryRowContext(ctx, `SELECT 'msg_' || lower(hex(randomblob(8)))`).Scan(&messageID); err != nil {
 		return "", fmt.Errorf("generate message id: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, provider, external_id, conversation_id, direction, body) VALUES (?, 'dev', ?, ?, 'inbound', ?)`, messageID, in.MessageExternalID, conversationID, in.Body); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, provider, external_id, conversation_id, direction, body) VALUES (?, ?, ?, ?, 'inbound', ?)`, messageID, provider, in.MessageExternalID, conversationID, in.Body); err != nil {
 		return "", fmt.Errorf("insert message: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

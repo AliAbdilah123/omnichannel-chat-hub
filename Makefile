@@ -1,6 +1,6 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: install test build backend-run backend-test frontend-dev frontend-build worker-dev worker-test worker-build fmt clean
+.PHONY: install test build e2e backend-run backend-test frontend-dev frontend-build worker-dev worker-test worker-build fmt clean
 
 install:
 	cd frontend && npm install
@@ -8,6 +8,9 @@ install:
 	cd backend && go mod download
 
 test: backend-test frontend-build worker-test worker-build
+
+e2e:
+	cd backend && go test ./internal/app -run TestMVPE2EVerificationSuite -count=1 -v
 
 build: frontend-build worker-build
 	cd backend && go build ./...
