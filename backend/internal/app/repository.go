@@ -55,6 +55,9 @@ type Conversation struct {
 	ChannelID  string
 	ContactID  string
 	Status     string
+	AssignedTo string
+	UnreadCount int
+	LastMessageAt string
 }
 
 type Message struct {
@@ -64,6 +67,21 @@ type Message struct {
 	ConversationID string
 	Direction      string
 	Body           string
+	SentAt         string
+}
+
+type ConversationFilters struct {
+	Status     string
+	AssignedTo string
+	ChannelID  string
+	Page       int
+	Limit      int
+}
+
+type ConversationPatch struct {
+	Status     *string
+	AssignedTo *string
+	MarkRead   bool
 }
 
 type WebhookEvent struct {
@@ -193,10 +211,140 @@ func (r *Repository) CreateConversation(ctx context.Context, c Conversation) err
 		c.Status = "open"
 	}
 	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO conversations (id, provider, external_id, channel_id, contact_id, status)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, c.ID, c.Provider, c.ExternalID, c.ChannelID, c.ContactID, c.Status)
+		INSERT INTO conversations (id, provider, external_id, channel_id, contact_id, status, assigned_to, unread_count, last_message_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, c.ID, c.Provider, c.ExternalID, c.ChannelID, c.ContactID, c.Status, nullIfEmpty(c.AssignedTo), c.UnreadCount, nullIfEmpty(c.LastMessageAt))
 	return wrapConstraintErr("create conversation", err)
+}
+
+func (r *Repository) ListConversations(ctx context.Context, f ConversationFilters) ([]Conversation, int, error) {
+	if f.Page < 1 {
+		f.Page = 1
+	}
+	if f.Limit <= 0 || f.Limit > 100 {
+		f.Limit = 20
+	}
+	args := make([]any, 0)
+	clauses := make([]string, 0)
+	if f.Status != "" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, f.Status)
+	}
+	if f.AssignedTo != "" {
+		clauses = append(clauses, "COALESCE(assigned_to,'') = ?")
+		args = append(args, f.AssignedTo)
+	}
+	if f.ChannelID != "" {
+		clauses = append(clauses, "channel_id = ?")
+		args = append(args, f.ChannelID)
+	}
+	where := ""
+	if len(clauses) > 0 {
+		where = " WHERE " + strings.Join(clauses, " AND ")
+	}
+
+	var total int
+	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM conversations"+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count conversations: %w", err)
+	}
+
+	offset := (f.Page - 1) * f.Limit
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, provider, external_id, channel_id, contact_id, status, COALESCE(assigned_to,''), unread_count, COALESCE(last_message_at,'')
+		FROM conversations`+where+`
+		ORDER BY COALESCE(last_message_at, created_at) DESC, id ASC
+		LIMIT ? OFFSET ?
+	`, append(args, f.Limit, offset)...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list conversations: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Conversation, 0)
+	for rows.Next() {
+		var c Conversation
+		if err := rows.Scan(&c.ID, &c.Provider, &c.ExternalID, &c.ChannelID, &c.ContactID, &c.Status, &c.AssignedTo, &c.UnreadCount, &c.LastMessageAt); err != nil {
+			return nil, 0, fmt.Errorf("scan conversation: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list conversations rows: %w", err)
+	}
+	return out, total, nil
+}
+
+func (r *Repository) GetConversationByID(ctx context.Context, id string) (Conversation, error) {
+	var c Conversation
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, provider, external_id, channel_id, contact_id, status, COALESCE(assigned_to,''), unread_count, COALESCE(last_message_at,'')
+		FROM conversations
+		WHERE id = ?
+	`, id).Scan(&c.ID, &c.Provider, &c.ExternalID, &c.ChannelID, &c.ContactID, &c.Status, &c.AssignedTo, &c.UnreadCount, &c.LastMessageAt)
+	if err != nil {
+		return Conversation{}, fmt.Errorf("get conversation: %w", err)
+	}
+	return c, nil
+}
+
+func (r *Repository) PatchConversation(ctx context.Context, id string, patch ConversationPatch) (Conversation, error) {
+	sets := make([]string, 0)
+	args := make([]any, 0)
+	if patch.Status != nil {
+		sets = append(sets, "status = ?")
+		args = append(args, *patch.Status)
+	}
+	if patch.AssignedTo != nil {
+		sets = append(sets, "assigned_to = ?")
+		args = append(args, nullIfEmpty(strings.TrimSpace(*patch.AssignedTo)))
+	}
+	if patch.MarkRead {
+		sets = append(sets, "unread_count = 0")
+	}
+	if len(sets) > 0 {
+		sets = append(sets, "updated_at = (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))")
+		args = append(args, id)
+		if _, err := r.db.ExecContext(ctx, "UPDATE conversations SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...); err != nil {
+			return Conversation{}, fmt.Errorf("patch conversation: %w", err)
+		}
+	}
+	return r.GetConversationByID(ctx, id)
+}
+
+func (r *Repository) ListConversationMessages(ctx context.Context, conversationID string, page, limit int) ([]Message, int, error) {
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	var total int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE conversation_id = ?`, conversationID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count messages: %w", err)
+	}
+	offset := (page - 1) * limit
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, provider, external_id, conversation_id, direction, body, sent_at
+		FROM messages
+		WHERE conversation_id = ?
+		ORDER BY sent_at ASC, id ASC
+		LIMIT ? OFFSET ?
+	`, conversationID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list messages: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Message, 0)
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.Provider, &m.ExternalID, &m.ConversationID, &m.Direction, &m.Body, &m.SentAt); err != nil {
+			return nil, 0, fmt.Errorf("scan message: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list messages rows: %w", err)
+	}
+	return out, total, nil
 }
 
 func (r *Repository) CreateMessage(ctx context.Context, m Message) error {

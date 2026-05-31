@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +85,10 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write([]byte("ok"))
 	}))))
 	mux.Handle("GET /api/v1/channels", s.authRequired(http.HandlerFunc(s.handleListChannels)))
+	mux.Handle("GET /api/v1/conversations", s.authRequired(http.HandlerFunc(s.handleListConversations)))
+	mux.Handle("GET /api/v1/conversations/{id}", s.authRequired(http.HandlerFunc(s.handleGetConversation)))
+	mux.Handle("PATCH /api/v1/conversations/{id}", s.authRequired(http.HandlerFunc(s.handlePatchConversation)))
+	mux.Handle("GET /api/v1/conversations/{id}/messages", s.authRequired(http.HandlerFunc(s.handleListConversationMessages)))
 	mux.Handle("POST /api/v1/channels/whatsapp-baileys/session/start", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleStartBaileysSession))))
 	mux.Handle("GET /api/v1/channels/whatsapp-baileys/session/{id}", s.authRequired(http.HandlerFunc(s.handleGetBaileysSession)))
 	mux.Handle("DELETE /api/v1/channels/{id}", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleDisconnectChannel))))
@@ -181,6 +186,112 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	}{Channels: make([]channelResponse, 0, len(channels))}
 	for _, c := range channels {
 		out.Channels = append(out.Channels, channelResponse{ID: c.ID, Provider: c.Provider, DisplayName: c.DisplayName, Status: c.Status})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	page := parseQueryInt(q.Get("page"), 1)
+	limit := parseQueryInt(q.Get("limit"), 20)
+	conversations, total, err := s.repo.ListConversations(r.Context(), ConversationFilters{
+		Status:     strings.TrimSpace(q.Get("status")),
+		AssignedTo: strings.TrimSpace(q.Get("assigned_to")),
+		ChannelID:  strings.TrimSpace(q.Get("channel")),
+		Page:       page,
+		Limit:      limit,
+	})
+	if err != nil {
+		http.Error(w, "failed to list conversations", http.StatusInternalServerError)
+		return
+	}
+	type conversationResponse struct {
+		ID          string `json:"id"`
+		ChannelID   string `json:"channel_id"`
+		Status      string `json:"status"`
+		AssignedTo  string `json:"assigned_to"`
+		UnreadCount int    `json:"unread_count"`
+	}
+	out := struct {
+		Conversations []conversationResponse `json:"conversations"`
+		Page          int                    `json:"page"`
+		Limit         int                    `json:"limit"`
+		Total         int                    `json:"total"`
+	}{Conversations: make([]conversationResponse, 0, len(conversations)), Page: page, Limit: limit, Total: total}
+	for _, c := range conversations {
+		out.Conversations = append(out.Conversations, conversationResponse{ID: c.ID, ChannelID: c.ChannelID, Status: c.Status, AssignedTo: c.AssignedTo, UnreadCount: c.UnreadCount})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.Error(w, "conversation id required", http.StatusBadRequest)
+		return
+	}
+	conversation, err := s.repo.GetConversationByID(r.Context(), id)
+	if err != nil {
+		http.Error(w, "conversation not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": conversation.ID, "channel_id": conversation.ChannelID, "status": conversation.Status, "assigned_to": conversation.AssignedTo, "unread_count": conversation.UnreadCount})
+}
+
+func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.Error(w, "conversation id required", http.StatusBadRequest)
+		return
+	}
+	var req struct {
+		Status     *string `json:"status"`
+		AssignedTo *string `json:"assigned_to"`
+		MarkRead   bool    `json:"mark_read"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	conversation, err := s.repo.PatchConversation(r.Context(), id, ConversationPatch{Status: req.Status, AssignedTo: req.AssignedTo, MarkRead: req.MarkRead})
+	if err != nil {
+		http.Error(w, "failed to update conversation", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": conversation.ID, "channel_id": conversation.ChannelID, "status": conversation.Status, "assigned_to": conversation.AssignedTo, "unread_count": conversation.UnreadCount})
+}
+
+func (s *Server) handleListConversationMessages(w http.ResponseWriter, r *http.Request) {
+	conversationID := strings.TrimSpace(r.PathValue("id"))
+	if conversationID == "" {
+		http.Error(w, "conversation id required", http.StatusBadRequest)
+		return
+	}
+	page := parseQueryInt(r.URL.Query().Get("page"), 1)
+	limit := parseQueryInt(r.URL.Query().Get("limit"), 50)
+	messages, total, err := s.repo.ListConversationMessages(r.Context(), conversationID, page, limit)
+	if err != nil {
+		http.Error(w, "failed to list messages", http.StatusInternalServerError)
+		return
+	}
+	type messageResponse struct {
+		ID        string `json:"id"`
+		Direction string `json:"direction"`
+		Body      string `json:"body"`
+		SentAt    string `json:"sent_at"`
+	}
+	out := struct {
+		Messages []messageResponse `json:"messages"`
+		Page     int               `json:"page"`
+		Limit    int               `json:"limit"`
+		Total    int               `json:"total"`
+	}{Messages: make([]messageResponse, 0, len(messages)), Page: page, Limit: limit, Total: total}
+	for _, m := range messages {
+		out.Messages = append(out.Messages, messageResponse{ID: m.ID, Direction: m.Direction, Body: m.Body, SentAt: m.SentAt})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
@@ -392,6 +503,17 @@ func ensureSQLiteDirectory(databaseURL string) error {
 		return nil
 	}
 	return os.MkdirAll(dir, 0o755)
+}
+
+func parseQueryInt(raw string, fallback int) int {
+	if strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 1 {
+		return fallback
+	}
+	return v
 }
 
 func indexAny(s, chars string) int {
