@@ -343,6 +343,29 @@ function InboxPanel() {
   );
 }
 
+function DevTestingPanel() {
+  const sampleCurl = `curl -X POST http://127.0.0.1:8080/api/v1/webhooks/dev/inbound \\
+  -H 'Authorization: Bearer <owner-token>' \\
+  -H 'Content-Type: application/json' \\
+  -d '{
+    "channel_external_id":"dev-wa-1",
+    "contact_external_id":"15551234567",
+    "message_external_id":"msg-1",
+    "body":"hello from local dev"
+  }'`;
+
+  return (
+    <section className="panel">
+      <h2>Dev inbound test fixture</h2>
+      <p className="muted">
+        Enabled only when backend config <code>ENABLE_DEV_WEBHOOKS=true</code> is set. This endpoint simulates inbound
+        channel traffic without scanning a real WhatsApp QR.
+      </p>
+      <pre className="dev-snippet" aria-label="Dev inbound webhook example">{sampleCurl}</pre>
+    </section>
+  );
+}
+
 function AppShell() {
   const { user, logout } = useAuth();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -381,6 +404,7 @@ function AppShell() {
 
         <main className="content" aria-live="polite">
           <InboxPanel />
+          <DevTestingPanel />
         </main>
       </div>
     </div>

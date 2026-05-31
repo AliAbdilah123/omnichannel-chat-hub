@@ -40,6 +40,7 @@ type Server struct {
 	repo                 *Repository
 	internalWebhookToken string
 	baileysWorkerURL     string
+	enableDevWebhooks    bool
 }
 
 type healthResponse struct {
@@ -63,7 +64,7 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 
-	server := &Server{db: db, repo: NewRepository(db), internalWebhookToken: cfg.InternalWebhookToken, baileysWorkerURL: cfg.BaileysWorkerURL}
+	server := &Server{db: db, repo: NewRepository(db), internalWebhookToken: cfg.InternalWebhookToken, baileysWorkerURL: cfg.BaileysWorkerURL, enableDevWebhooks: cfg.EnableDevWebhooks}
 	if err := server.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -95,6 +96,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/channels/whatsapp-baileys/session/start", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleStartBaileysSession))))
 	mux.Handle("GET /api/v1/channels/whatsapp-baileys/session/{id}", s.authRequired(http.HandlerFunc(s.handleGetBaileysSession)))
 	mux.Handle("DELETE /api/v1/channels/{id}", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleDisconnectChannel))))
+	if s.enableDevWebhooks {
+		mux.Handle("POST /api/v1/webhooks/dev/inbound", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleDevInboundWebhook))))
+	}
 	return mux
 }
 
@@ -380,6 +384,57 @@ func (s *Server) handleDisconnectChannel(w http.ResponseWriter, r *http.Request)
 		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "channel.disconnect", TargetType: "channel", TargetID: channelID})
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDevInboundWebhook(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ChannelExternalID      string `json:"channel_external_id"`
+		ChannelDisplayName     string `json:"channel_display_name"`
+		ContactExternalID      string `json:"contact_external_id"`
+		ContactDisplayName     string `json:"contact_display_name"`
+		ConversationExternalID string `json:"conversation_external_id"`
+		MessageExternalID      string `json:"message_external_id"`
+		Body                   string `json:"body"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.ChannelExternalID = strings.TrimSpace(req.ChannelExternalID)
+	req.ContactExternalID = strings.TrimSpace(req.ContactExternalID)
+	req.MessageExternalID = strings.TrimSpace(req.MessageExternalID)
+	req.Body = strings.TrimSpace(req.Body)
+	if req.ChannelExternalID == "" || req.ContactExternalID == "" || req.MessageExternalID == "" || req.Body == "" {
+		http.Error(w, "channel_external_id, contact_external_id, message_external_id, body are required", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.ChannelDisplayName) == "" {
+		req.ChannelDisplayName = "Dev Channel"
+	}
+	if strings.TrimSpace(req.ContactDisplayName) == "" {
+		req.ContactDisplayName = req.ContactExternalID
+	}
+	if strings.TrimSpace(req.ConversationExternalID) == "" {
+		req.ConversationExternalID = req.ChannelExternalID + ":" + req.ContactExternalID
+	}
+
+	msgID, err := s.repo.IngestDevInboundMessage(r.Context(), DevInboundMessageInput{
+		ChannelExternalID:      req.ChannelExternalID,
+		ChannelDisplayName:     req.ChannelDisplayName,
+		ContactExternalID:      req.ContactExternalID,
+		ContactDisplayName:     req.ContactDisplayName,
+		ConversationExternalID: req.ConversationExternalID,
+		MessageExternalID:      req.MessageExternalID,
+		Body:                   req.Body,
+	})
+	if err != nil {
+		http.Error(w, "failed to ingest dev inbound", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"message_id": msgID, "provider": "dev", "status": "ingested"})
 }
 
 func (s *Server) authRequired(next http.Handler) http.Handler {

@@ -79,6 +79,19 @@ Real mode uses Baileys multi-file auth state in `BAILEYS_AUTH_DIR/<session-id>/`
 ## API
 
 - `GET /api/v1/health` returns backend and SQLite connectivity status.
+- `POST /api/v1/webhooks/dev/inbound` injects a local inbound test message and creates normalized records (`channels`, `contacts`, `conversations`, `messages`).
+  - Disabled by default; enable only for local/dev via `ENABLE_DEV_WEBHOOKS=true`.
+  - Requires authenticated admin/owner bearer token.
+  - Minimum payload:
+
+```json
+{
+  "channel_external_id": "dev-wa-1",
+  "contact_external_id": "15551234567",
+  "message_external_id": "msg-1",
+  "body": "hello from local dev"
+}
+```
 
 ## Notes
 
