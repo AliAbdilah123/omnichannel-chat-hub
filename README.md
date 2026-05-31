@@ -46,11 +46,35 @@ Run the frontend dev server:
 make frontend-dev
 ```
 
-Run the worker skeleton:
+Run the worker in documented mock mode (no real WhatsApp account required):
 
 ```bash
-make worker-dev
+cd worker
+WORKER_MODE=mock \
+WORKER_SESSION_ID=local-dev \
+BAILEYS_AUTH_DIR=../data/baileys-auth \
+WORKER_EXIT_AFTER_CONNECTED=true \
+WORKER_MOCK_DELAY_MS=25 \
+WORKER_MOCK_QR=mock-whatsapp-qr-code \
+  npm run dev
 ```
+
+Mock mode emits normalized JSON status/QR events to stdout and writes session state under `BAILEYS_AUTH_DIR/<session-id>/`, which is ignored by git. Set `WORKER_API_BASE_URL` and `WORKER_INTERNAL_SECRET` to also POST each event to `POST /api/v1/webhooks/whatsapp-baileys/internal` with `Authorization: Bearer <secret>`.
+
+Run a real Baileys pairing session:
+
+```bash
+cd worker
+WORKER_MODE=baileys \
+WORKER_SESSION_ID=primary \
+BAILEYS_AUTH_DIR=../data/baileys-auth \
+WORKER_API_BASE_URL=http://127.0.0.1:8080 \
+WORKER_INTERNAL_SECRET=dev-secret \
+  npm run dev
+```
+
+Real mode uses Baileys multi-file auth state in `BAILEYS_AUTH_DIR/<session-id>/`, emits QR/status updates, and automatically reconnects unless WhatsApp reports the session is logged out.
+
 
 ## API
 

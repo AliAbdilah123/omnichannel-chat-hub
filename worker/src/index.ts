@@ -1,20 +1,33 @@
-import { configFromEnv } from './config.js';
-import { loadBaileys } from './baileys.js';
+import { configFromEnv } from "./config.js";
+import {
+  CompositeEventSink,
+  ConsoleEventSink,
+  createSession,
+  HttpEventSink,
+} from "./service.js";
+import type { WorkerEvent } from "./events.js";
 
 async function main() {
   const config = configFromEnv();
-  const baileys = await loadBaileys();
+  const sink = new CompositeEventSink([
+    new ConsoleEventSink(),
+    new HttpEventSink(config),
+  ]);
+  const session = createSession(config, async (event: WorkerEvent) => {
+    await sink.publish(event);
+  });
 
-  console.log(
-    JSON.stringify({
-      service: 'omnichannel-chat-hub-worker',
-      status: 'ready',
-      provider: 'baileys',
-      authDir: config.authDir,
-      logLevel: config.logLevel,
-      baileysExports: Object.keys(baileys).length
-    })
-  );
+  await session.start();
+
+  if (config.mode === "mock" && config.exitAfterConnected) {
+    return;
+  }
+
+  await waitForever();
+}
+
+function waitForever(): Promise<never> {
+  return new Promise(() => undefined);
 }
 
 main().catch((error: unknown) => {

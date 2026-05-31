@@ -1,13 +1,13 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: install test build backend-run backend-test frontend-dev frontend-build worker-dev worker-build fmt clean
+.PHONY: install test build backend-run backend-test frontend-dev frontend-build worker-dev worker-test worker-build fmt clean
 
 install:
 	cd frontend && npm install
 	cd worker && npm install
 	cd backend && go mod download
 
-test: backend-test frontend-build worker-build
+test: backend-test frontend-build worker-test worker-build
 
 build: frontend-build worker-build
 	cd backend && go build ./...
@@ -26,6 +26,9 @@ frontend-build:
 
 worker-dev:
 	cd worker && npm run dev
+
+worker-test:
+	cd worker && npm test
 
 worker-build:
 	cd worker && npm run build
