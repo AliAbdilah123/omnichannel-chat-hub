@@ -119,7 +119,12 @@ func TestRoleMiddlewareRejectsInsufficientRole(t *testing.T) {
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	srv, err := NewServer(Config{HTTPAddr: ":0", DatabaseURL: "file::memory:?cache=shared"})
+	return newTestServerWithConfig(t, Config{HTTPAddr: ":0", DatabaseURL: "file::memory:?cache=shared"})
+}
+
+func newTestServerWithConfig(t *testing.T, cfg Config) *Server {
+	t.Helper()
+	srv, err := NewServer(cfg)
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}

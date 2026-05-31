@@ -10,9 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +39,7 @@ type Server struct {
 	db                   *sql.DB
 	repo                 *Repository
 	internalWebhookToken string
+	baileysWorkerURL     string
 }
 
 type healthResponse struct {
@@ -62,7 +63,7 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 
-	server := &Server{db: db, repo: NewRepository(db), internalWebhookToken: cfg.InternalWebhookToken}
+	server := &Server{db: db, repo: NewRepository(db), internalWebhookToken: cfg.InternalWebhookToken, baileysWorkerURL: cfg.BaileysWorkerURL}
 	if err := server.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -90,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/conversations/{id}", s.authRequired(http.HandlerFunc(s.handleGetConversation)))
 	mux.Handle("PATCH /api/v1/conversations/{id}", s.authRequired(http.HandlerFunc(s.handlePatchConversation)))
 	mux.Handle("GET /api/v1/conversations/{id}/messages", s.authRequired(http.HandlerFunc(s.handleListConversationMessages)))
+	mux.Handle("POST /api/v1/conversations/{id}/messages", s.authRequired(http.HandlerFunc(s.handleSendConversationMessage)))
 	mux.Handle("POST /api/v1/channels/whatsapp-baileys/session/start", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleStartBaileysSession))))
 	mux.Handle("GET /api/v1/channels/whatsapp-baileys/session/{id}", s.authRequired(http.HandlerFunc(s.handleGetBaileysSession)))
 	mux.Handle("DELETE /api/v1/channels/{id}", s.authRequired(s.requireRole(roleAdmin, http.HandlerFunc(s.handleDisconnectChannel))))

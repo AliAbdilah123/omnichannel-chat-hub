@@ -10,6 +10,7 @@ export type WorkerConfig = {
   apiBaseUrl?: string;
   internalWebhookPath: string;
   internalSecret?: string;
+  sendListenAddr: string;
   exitAfterConnected: boolean;
   mockDelayMs: number;
   mockQr: string;
@@ -74,6 +75,7 @@ export function configFromEnv(
       env.WORKER_INTERNAL_WEBHOOK_PATH ??
       "/api/v1/webhooks/whatsapp-baileys/internal",
     internalSecret: env.WORKER_INTERNAL_SECRET,
+    sendListenAddr: env.WORKER_SEND_ADDR ?? "127.0.0.1:8090",
     exitAfterConnected: parseBoolean(env.WORKER_EXIT_AFTER_CONNECTED),
     mockDelayMs: parsePositiveInt(env.WORKER_MOCK_DELAY_MS, 750),
     mockQr: env.WORKER_MOCK_QR ?? "mock-whatsapp-qr-code",

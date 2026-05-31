@@ -10,6 +10,11 @@ import {
   type SessionStatus,
   type WorkerEvent,
 } from "./events.js";
+import type {
+  OutboundSender,
+  SendTextRequest,
+  SendTextResult,
+} from "./send-server.js";
 
 export type EventPublisher = (event: WorkerEvent) => Promise<void> | void;
 
@@ -99,9 +104,12 @@ export abstract class BaseSession {
   }
 
   abstract start(): Promise<void>;
+  abstract sendText(request: SendTextRequest): Promise<SendTextResult>;
 }
 
 export class MockBaileysSession extends BaseSession {
+  readonly sentMessages: SendTextRequest[] = [];
+
   constructor(config: WorkerConfig, publishEvent: EventPublisher) {
     super(config, publishEvent);
   }
@@ -131,11 +139,17 @@ export class MockBaileysSession extends BaseSession {
     );
     await this.emitStatus("connected");
   }
+
+  async sendText(request: SendTextRequest): Promise<SendTextResult> {
+    this.sentMessages.push(request);
+    return { externalMessageId: `mock_${request.messageId}`, status: "sent" };
+  }
 }
 
-export class BaileysSession extends BaseSession {
+export class BaileysSession extends BaseSession implements OutboundSender {
   private reconnecting = false;
   private stopped = false;
+  private socket?: { sendMessage: (chatId: string, message: { text: string }) => Promise<{ key?: { id?: string } }> };
 
   constructor(config: WorkerConfig, publishEvent: EventPublisher) {
     super(config, publishEvent);
@@ -157,6 +171,7 @@ export class BaileysSession extends BaseSession {
       logger: makeBaileysLogger(this.config.logLevel) as never,
       browser: ["Omnichannel Chat Hub", "Chrome", "1.0.0"],
     });
+    this.socket = socket as typeof this.socket;
 
     socket.ev.on("creds.update", saveCreds);
     socket.ev.on(
@@ -201,6 +216,18 @@ export class BaileysSession extends BaseSession {
 
   stop(): void {
     this.stopped = true;
+  }
+
+  async sendText(request: SendTextRequest): Promise<SendTextResult> {
+    if (!this.socket) {
+      throw new Error("Baileys socket is not connected");
+    }
+    const response = await this.socket.sendMessage(request.chatId, { text: request.body });
+    const externalMessageId = response.key?.id;
+    if (!externalMessageId) {
+      throw new Error("Baileys send did not return a message id");
+    }
+    return { externalMessageId, status: "sent" };
   }
 }
 

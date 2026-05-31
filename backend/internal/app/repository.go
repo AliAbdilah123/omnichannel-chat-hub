@@ -49,14 +49,14 @@ type Contact struct {
 }
 
 type Conversation struct {
-	ID         string
-	Provider   string
-	ExternalID string
-	ChannelID  string
-	ContactID  string
-	Status     string
-	AssignedTo string
-	UnreadCount int
+	ID            string
+	Provider      string
+	ExternalID    string
+	ChannelID     string
+	ContactID     string
+	Status        string
+	AssignedTo    string
+	UnreadCount   int
 	LastMessageAt string
 }
 
@@ -68,6 +68,8 @@ type Message struct {
 	Direction      string
 	Body           string
 	SentAt         string
+	Status         string
+	Error          string
 }
 
 type ConversationFilters struct {
@@ -353,6 +355,98 @@ func (r *Repository) CreateMessage(ctx context.Context, m Message) error {
 		VALUES (?, ?, ?, ?, ?, ?)
 	`, m.ID, m.Provider, m.ExternalID, m.ConversationID, m.Direction, m.Body)
 	return wrapConstraintErr("create message", err)
+}
+
+func (r *Repository) GetChannelByID(ctx context.Context, id string) (Channel, error) {
+	var c Channel
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, provider, external_id, display_name, status
+		FROM channels
+		WHERE id = ?
+	`, id).Scan(&c.ID, &c.Provider, &c.ExternalID, &c.DisplayName, &c.Status)
+	if err != nil {
+		return Channel{}, fmt.Errorf("get channel: %w", err)
+	}
+	return c, nil
+}
+
+func (r *Repository) GetMessageByID(ctx context.Context, id string) (Message, error) {
+	var m Message
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, provider, external_id, conversation_id, direction, body, sent_at, COALESCE(status,''), COALESCE(error,'')
+		FROM messages
+		WHERE id = ?
+	`, id).Scan(&m.ID, &m.Provider, &m.ExternalID, &m.ConversationID, &m.Direction, &m.Body, &m.SentAt, &m.Status, &m.Error)
+	if err != nil {
+		return Message{}, fmt.Errorf("get message: %w", err)
+	}
+	return m, nil
+}
+
+func (r *Repository) CreateOutboundMessage(ctx context.Context, conversationID, body string) (Message, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Message{}, fmt.Errorf("begin outbound message tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	entityID, err := newEntityID(ctx, tx)
+	if err != nil {
+		return Message{}, err
+	}
+	messageID := "msg_" + entityID
+	now := time.Now().UTC().Format(time.RFC3339)
+	message := Message{
+		ID:             messageID,
+		Provider:       whatsappBaileysProvider,
+		ExternalID:     "pending:" + messageID,
+		ConversationID: conversationID,
+		Direction:      "outbound",
+		Body:           body,
+		SentAt:         now,
+		Status:         "pending",
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO messages (id, provider, external_id, conversation_id, direction, body, sent_at, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, message.ID, message.Provider, message.ExternalID, message.ConversationID, message.Direction, message.Body, message.SentAt, message.Status); err != nil {
+		return Message{}, fmt.Errorf("create outbound message: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE conversations
+		SET last_message_at = ?, updated_at = (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+		WHERE id = ?
+	`, now, conversationID); err != nil {
+		return Message{}, fmt.Errorf("update conversation last outbound: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, fmt.Errorf("commit outbound message: %w", err)
+	}
+	return message, nil
+}
+
+func (r *Repository) MarkOutboundMessageSent(ctx context.Context, id, externalID string) (Message, error) {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE messages
+		SET external_id = ?, status = 'sent', error = NULL
+		WHERE id = ? AND direction = 'outbound'
+	`, externalID, id)
+	if err != nil {
+		return Message{}, fmt.Errorf("mark outbound sent: %w", err)
+	}
+	return r.GetMessageByID(ctx, id)
+}
+
+func (r *Repository) MarkOutboundMessageFailed(ctx context.Context, id, sendErr string) (Message, error) {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE messages
+		SET status = 'failed', error = ?
+		WHERE id = ? AND direction = 'outbound'
+	`, sendErr, id)
+	if err != nil {
+		return Message{}, fmt.Errorf("mark outbound failed: %w", err)
+	}
+	return r.GetMessageByID(ctx, id)
 }
 
 func (r *Repository) CreateWebhookEventIfNotExists(ctx context.Context, e WebhookEvent) (bool, error) {

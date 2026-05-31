@@ -51,6 +51,7 @@ func TestConversationsEndpointsRequireAuth(t *testing.T) {
 		{method: http.MethodGet, path: "/api/v1/conversations/cv1"},
 		{method: http.MethodPatch, path: "/api/v1/conversations/cv1", body: `{"status":"closed"}`},
 		{method: http.MethodGet, path: "/api/v1/conversations/cv1/messages"},
+		{method: http.MethodPost, path: "/api/v1/conversations/cv1/messages", body: `{"type":"text","body":"hi"}`},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
 		req.Header.Set("Content-Type", "application/json")
