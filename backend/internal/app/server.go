@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.Handle("POST /api/v1/auth/logout", s.authRequired(http.HandlerFunc(s.handleLogout)))
 	mux.Handle("GET /api/v1/me", s.authRequired(http.HandlerFunc(s.handleMe)))
+	mux.HandleFunc("POST /api/v1/webhooks/whatsapp-baileys/internal", s.handleBaileysInternalWebhook)
 	mux.Handle("GET /api/v1/admin/ping", s.authRequired(s.requireRole(roleOwner, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
