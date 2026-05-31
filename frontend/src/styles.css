@@ -231,11 +231,24 @@ nav {
 
 .content {
   padding: 1.1rem;
+  display: grid;
+  gap: 1rem;
 }
 
 .panel {
   width: 100%;
   max-width: 720px;
+}
+
+.dev-snippet {
+  margin: 0;
+  padding: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #0a1422;
+  color: #d9e9ff;
+  overflow-x: auto;
+  white-space: pre;
 }
 
 .state-title {
