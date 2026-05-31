@@ -1,16 +1,13 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { disconnectChannel, listChannels, pollBaileysSession, startBaileysSession } from './api';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  getConversationMessages,
+  listChannels,
+  listConversations,
+  patchConversation,
+  sendConversationMessage
+} from './api';
 import { AuthProvider, useAuth } from './auth';
-import { navChannelsFixture } from './fixtures';
-import type { BaileysSession, ChannelProvider } from './types';
-
-const LAST_WA_SESSION_KEY = 'och.whatsapp.lastSession';
-
-type ConnectionState = 'idle' | 'connecting' | 'qr_pending' | 'connected' | 'disconnected' | 'error';
-
-function providerClass(provider: ChannelProvider): string {
-  return `channel-badge channel-${provider}`;
-}
+import type { ChannelRecord, ConversationMessage, ConversationRecord } from './types';
 
 function LoadingState() {
   return (
@@ -73,172 +70,275 @@ function LoginScreen() {
   );
 }
 
-function WhatsAppConnectionPanel() {
-  const [displayName, setDisplayName] = useState('Support WhatsApp');
-  const [channelID, setChannelID] = useState<string | null>(null);
-  const [session, setSession] = useState<BaileysSession | null>(null);
-  const [state, setState] = useState<ConnectionState>('idle');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [lastPollAt, setLastPollAt] = useState<string | null>(null);
-  const pollTimerRef = useRef<number | null>(null);
+function providerClass(provider: string): string {
+  if (provider.includes('whatsapp')) return 'channel-badge channel-whatsapp';
+  if (provider.includes('telegram')) return 'channel-badge channel-telegram';
+  if (provider.includes('instagram')) return 'channel-badge channel-instagram';
+  if (provider.includes('facebook')) return 'channel-badge channel-facebook';
+  return 'channel-badge channel-webchat';
+}
 
-  const clearPollTimer = () => {
-    if (pollTimerRef.current !== null) {
-      window.clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = null;
+function InboxPanel() {
+  const [channels, setChannels] = useState<ChannelRecord[]>([]);
+  const [conversations, setConversations] = useState<ConversationRecord[]>([]);
+  const [selectedConversationID, setSelectedConversationID] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [channelFilter, setChannelFilter] = useState('');
+  const [assignedToFilter, setAssignedToFilter] = useState('');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [loadingList, setLoadingList] = useState(true);
+  const [loadingTimeline, setLoadingTimeline] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [patchBusy, setPatchBusy] = useState(false);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [replyBody, setReplyBody] = useState('');
+
+  const selectedConversation = useMemo(
+    () => conversations.find((conversation) => conversation.id === selectedConversationID) ?? null,
+    [conversations, selectedConversationID]
+  );
+
+  const channelMap = useMemo(() => {
+    const map = new Map<string, ChannelRecord>();
+    channels.forEach((channel) => map.set(channel.id, channel));
+    return map;
+  }, [channels]);
+
+  const visibleConversations = useMemo(() => {
+    if (!unreadOnly) {
+      return conversations;
     }
-  };
+    return conversations.filter((conversation) => conversation.unread_count > 0);
+  }, [conversations, unreadOnly]);
 
-  const loadChannelSnapshot = async () => {
-    const listed = await listChannels();
-    const whatsapp = listed.channels.find((c) => c.provider === 'whatsapp_baileys');
-    if (whatsapp) {
-      setChannelID(whatsapp.id);
-      setDisplayName(whatsapp.display_name || 'Support WhatsApp');
-      setState(whatsapp.status === 'active' ? 'connected' : 'disconnected');
-    } else {
-      setChannelID(null);
-      setSession(null);
-      setState('idle');
-      window.localStorage.removeItem(LAST_WA_SESSION_KEY);
-    }
-  };
-
-  const schedulePoll = (sessionID: string, delayMs: number) => {
-    clearPollTimer();
-    pollTimerRef.current = window.setTimeout(async () => {
-      try {
-        const next = await pollBaileysSession(sessionID);
-        setSession(next);
-        setLastPollAt(new Date().toISOString());
-        if (next.status === 'connected') {
-          setState('connected');
-        } else if (next.status === 'disconnected') {
-          setState('disconnected');
-        } else if (next.status === 'error') {
-          setState('error');
-          setError('Session entered error state. Start a new session to reconnect.');
-        } else {
-          setState('qr_pending');
-        }
-        const nextDelay = next.status === 'connected' ? 6000 : 3000;
-        schedulePoll(sessionID, nextDelay);
-      } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'Polling failed.');
-        schedulePoll(sessionID, 5000);
+  const loadConversations = async () => {
+    setLoadingList(true);
+    setListError(null);
+    try {
+      const [channelsRes, conversationsRes] = await Promise.all([
+        listChannels(),
+        listConversations({
+          status: statusFilter || undefined,
+          channel: channelFilter || undefined,
+          assigned_to: assignedToFilter || undefined,
+          page: 1,
+          limit: 100
+        })
+      ]);
+      setChannels(channelsRes.channels);
+      setConversations(conversationsRes.conversations);
+      if (conversationsRes.conversations.length === 0) {
+        setSelectedConversationID(null);
+        setMessages([]);
+      } else if (!selectedConversationID || !conversationsRes.conversations.some((c) => c.id === selectedConversationID)) {
+        setSelectedConversationID(conversationsRes.conversations[0].id);
       }
-    }, delayMs);
+    } catch (err: unknown) {
+      setListError(err instanceof Error ? err.message : 'Unable to load inbox conversations.');
+    } finally {
+      setLoadingList(false);
+    }
+  };
+
+  const loadMessages = async (conversationID: string) => {
+    setLoadingTimeline(true);
+    setTimelineError(null);
+    try {
+      const res = await getConversationMessages(conversationID, 1, 100);
+      setMessages(res.messages);
+    } catch (err: unknown) {
+      setTimelineError(err instanceof Error ? err.message : 'Unable to load timeline.');
+    } finally {
+      setLoadingTimeline(false);
+    }
   };
 
   useEffect(() => {
-    loadChannelSnapshot().catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : 'Unable to load channels.');
-      setState('error');
-    });
+    loadConversations();
+  }, [statusFilter, channelFilter, assignedToFilter]);
 
-    const existingSessionID = window.localStorage.getItem(LAST_WA_SESSION_KEY);
-    if (existingSessionID) {
-      schedulePoll(existingSessionID, 500);
+  useEffect(() => {
+    if (selectedConversationID) {
+      loadMessages(selectedConversationID);
     }
+  }, [selectedConversationID]);
 
-    return () => clearPollTimer();
-  }, []);
+  const applyPatch = async (payload: { status?: string; assigned_to?: string; mark_read?: boolean }) => {
+    if (!selectedConversationID) {
+      return;
+    }
+    setPatchBusy(true);
+    try {
+      await patchConversation(selectedConversationID, payload);
+      await loadConversations();
+      await loadMessages(selectedConversationID);
+    } catch (err: unknown) {
+      setTimelineError(err instanceof Error ? err.message : 'Unable to update conversation.');
+    } finally {
+      setPatchBusy(false);
+    }
+  };
 
-  const start = async (event: FormEvent<HTMLFormElement>) => {
+  const sendReply = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!displayName.trim()) {
-      setError('Display name is required.');
+    if (!selectedConversationID || !replyBody.trim()) {
       return;
     }
-
-    setBusy(true);
-    setError(null);
-    setState('connecting');
+    setReplyBusy(true);
+    setTimelineError(null);
     try {
-      const started = await startBaileysSession(displayName.trim());
-      setChannelID(started.channel.id);
-      setSession(started.session);
-      window.localStorage.setItem(LAST_WA_SESSION_KEY, started.session.id);
-      setLastPollAt(new Date().toISOString());
-      setState(started.session.status === 'connected' ? 'connected' : 'qr_pending');
-      schedulePoll(started.session.id, 2000);
+      await sendConversationMessage(selectedConversationID, replyBody.trim());
+      setReplyBody('');
+      await loadMessages(selectedConversationID);
+      await loadConversations();
     } catch (err: unknown) {
-      setState('error');
-      setError(err instanceof Error ? err.message : 'Unable to start session.');
+      setTimelineError(err instanceof Error ? err.message : 'Unable to send message.');
     } finally {
-      setBusy(false);
+      setReplyBusy(false);
     }
   };
-
-  const disconnect = async () => {
-    if (!channelID) {
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      await disconnectChannel(channelID);
-      clearPollTimer();
-      setState('disconnected');
-      setSession((prev) => (prev ? { ...prev, status: 'disconnected' } : prev));
-      await loadChannelSnapshot();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to disconnect channel.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const stateClass = `status-pill status-${state}`;
 
   return (
-    <section className="panel" aria-live="polite">
-      <h2>WhatsApp (Baileys) Connection</h2>
-      <p className="muted">Start a session, scan the QR code in WhatsApp, and keep this tab open while status polling runs.</p>
-
-      <div className="connection-meta">
-        <span className={stateClass}>{state.replace('_', ' ')}</span>
-        {channelID ? <span className="mono">channel: {channelID}</span> : null}
-        {session?.id ? <span className="mono">session: {session.id}</span> : null}
-      </div>
-
-      {(state === 'idle' || state === 'disconnected' || state === 'error') && (
-        <form className="inline-form" onSubmit={start}>
-          <label htmlFor="wa-display-name">Display name</label>
-          <input
-            id="wa-display-name"
-            value={displayName}
-            onChange={(event) => setDisplayName(event.target.value)}
-            placeholder="Support WhatsApp"
-            disabled={busy}
-            required
-          />
-          <button className="primary-button" type="submit" disabled={busy}>
-            {busy ? 'Starting…' : 'Start session'}
+    <section className="inbox-grid" aria-live="polite">
+      <div className="inbox-list-panel">
+        <div className="inbox-toolbar">
+          <h2>Unified inbox</h2>
+          <button type="button" className="secondary-button" onClick={() => loadConversations()} disabled={loadingList}>
+            Refresh
           </button>
-        </form>
-      )}
-
-      {session?.qr_code && state !== 'connected' && state !== 'disconnected' ? (
-        <div className="qr-wrap">
-          <p className="section-label">Scan this QR in WhatsApp</p>
-          <pre className="qr-code">{session.qr_code}</pre>
         </div>
-      ) : null}
 
-      {lastPollAt ? <p className="muted compact">Last poll: {new Date(lastPollAt).toLocaleTimeString()}</p> : null}
+        <div className="filters-grid">
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <option value="">All status</option>
+            <option value="open">Open</option>
+            <option value="pending">Pending</option>
+            <option value="closed">Closed</option>
+          </select>
+          <select value={channelFilter} onChange={(e) => setChannelFilter(e.target.value)}>
+            <option value="">All channels</option>
+            {channels.map((channel) => (
+              <option key={channel.id} value={channel.id}>{channel.display_name || channel.provider}</option>
+            ))}
+          </select>
+          <input
+            value={assignedToFilter}
+            onChange={(e) => setAssignedToFilter(e.target.value)}
+            placeholder="Assigned to"
+            aria-label="Assigned to filter"
+          />
+          <label className="checkbox-row">
+            <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />
+            Unread only
+          </label>
+        </div>
 
-      <div className="panel-actions">
-        <button type="button" className="secondary-button" onClick={() => loadChannelSnapshot()} disabled={busy}>
-          Refresh status
-        </button>
-        <button type="button" className="secondary-button danger" onClick={disconnect} disabled={busy || !channelID}>
-          {busy ? 'Working…' : 'Disconnect'}
-        </button>
+        {loadingList ? <p className="muted">Loading conversations…</p> : null}
+        {listError ? <p className="form-error" role="alert">{listError}</p> : null}
+        {!loadingList && !listError && visibleConversations.length === 0 ? (
+          <p className="empty-box">No conversations match the current filters.</p>
+        ) : null}
+
+        <ul className="conversation-list" role="listbox" aria-label="Conversations">
+          {visibleConversations.map((conversation) => {
+            const channel = channelMap.get(conversation.channel_id);
+            const active = selectedConversationID === conversation.id;
+            return (
+              <li key={conversation.id}>
+                <button
+                  type="button"
+                  className={`conversation-item ${active ? 'active' : ''}`}
+                  onClick={() => setSelectedConversationID(conversation.id)}
+                >
+                  <div className="conversation-item-top">
+                    <span className={providerClass(channel?.provider ?? 'webchat')}>{channel?.display_name || channel?.provider || 'Unknown'}</span>
+                    <span className="status-pill">{conversation.status}</span>
+                  </div>
+                  <div className="conversation-item-meta">
+                    <span className="mono">{conversation.id}</span>
+                    <span>Unread: {conversation.unread_count}</span>
+                  </div>
+                  <p className="muted compact">Assigned: {conversation.assigned_to || 'Unassigned'}</p>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </div>
 
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      <div className="timeline-panel">
+        {!selectedConversation ? (
+          <p className="empty-box">Select a conversation to view its timeline.</p>
+        ) : (
+          <>
+            <div className="timeline-header">
+              <div>
+                <h3>{selectedConversation.id}</h3>
+                <p className="muted compact">Channel: {channelMap.get(selectedConversation.channel_id)?.display_name || selectedConversation.channel_id}</p>
+              </div>
+              <div className="timeline-controls">
+                <select
+                  value={selectedConversation.status}
+                  onChange={(e) => applyPatch({ status: e.target.value })}
+                  disabled={patchBusy}
+                >
+                  <option value="open">Open</option>
+                  <option value="pending">Pending</option>
+                  <option value="closed">Closed</option>
+                </select>
+                <button type="button" className="secondary-button" onClick={() => applyPatch({ mark_read: true })} disabled={patchBusy}>
+                  Mark read
+                </button>
+              </div>
+            </div>
+
+            <form
+              className="assignment-row"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const value = (new FormData(event.currentTarget).get('assigned_to') as string).trim();
+                await applyPatch({ assigned_to: value });
+              }}
+            >
+              <input name="assigned_to" defaultValue={selectedConversation.assigned_to} placeholder="Assign to user email" />
+              <button type="submit" className="secondary-button" disabled={patchBusy}>Update assignment</button>
+            </form>
+
+            {loadingTimeline ? <p className="muted">Loading timeline…</p> : null}
+            {timelineError ? <p className="form-error" role="alert">{timelineError}</p> : null}
+            {!loadingTimeline && messages.length === 0 ? <p className="empty-box">No messages in this conversation yet.</p> : null}
+
+            <ol className="timeline-list">
+              {messages.map((message) => (
+                <li key={message.id} className={`message-bubble ${message.direction === 'outbound' ? 'outbound' : 'inbound'}`}>
+                  <p>{message.body}</p>
+                  <div className="message-meta">
+                    <span>{message.direction}</span>
+                    <span>{new Date(message.sent_at).toLocaleString()}</span>
+                  </div>
+                </li>
+              ))}
+            </ol>
+
+            <form className="reply-form" onSubmit={sendReply}>
+              <label htmlFor="reply-body" className="section-label">Reply composer</label>
+              <textarea
+                id="reply-body"
+                value={replyBody}
+                onChange={(event) => setReplyBody(event.target.value)}
+                placeholder="Type a reply message"
+                rows={4}
+                required
+              />
+              <button type="submit" className="primary-button" disabled={replyBusy || !replyBody.trim()}>
+                {replyBusy ? 'Sending…' : 'Send message'}
+              </button>
+            </form>
+          </>
+        )}
+      </div>
     </section>
   );
 }
@@ -247,30 +347,15 @@ function AppShell() {
   const { user, logout } = useAuth();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  const channelSummary = useMemo(() => {
-    const active = navChannelsFixture.filter((channel) => channel.status === 'active').length;
-    return `${active}/${navChannelsFixture.length} active`;
-  }, []);
-
   return (
     <div className="app-layout">
       <aside className="sidebar" aria-label="Primary navigation">
         <h1>Omnichannel</h1>
         <nav>
-          <a href="#" className="nav-item">Inbox</a>
+          <a href="#" className="nav-item active" aria-current="page">Inbox</a>
           <a href="#" className="nav-item">Contacts</a>
-          <a href="#" className="nav-item active" aria-current="page">Settings</a>
+          <a href="#" className="nav-item">Settings</a>
         </nav>
-        <div className="channel-list" aria-label="Channel status">
-          <p className="section-label">Channels · {channelSummary}</p>
-          <ul>
-            {navChannelsFixture.map((channel) => (
-              <li key={channel.id}>
-                <span className={providerClass(channel.provider)}>{channel.label}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
       </aside>
 
       <div className="main-column">
@@ -295,7 +380,7 @@ function AppShell() {
         </header>
 
         <main className="content" aria-live="polite">
-          <WhatsAppConnectionPanel />
+          <InboxPanel />
         </main>
       </div>
     </div>

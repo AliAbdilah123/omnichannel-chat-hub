@@ -48,3 +48,40 @@ export type StartBaileysSessionResponse = {
   channel: ChannelRecord;
   session: BaileysSession;
 };
+
+export type ConversationRecord = {
+  id: string;
+  channel_id: string;
+  status: string;
+  assigned_to: string;
+  unread_count: number;
+};
+
+export type ConversationsListResponse = {
+  conversations: ConversationRecord[];
+  page: number;
+  limit: number;
+  total: number;
+};
+
+export type ConversationMessage = {
+  id: string;
+  direction: 'inbound' | 'outbound' | string;
+  body: string;
+  sent_at: string;
+};
+
+export type ConversationMessagesResponse = {
+  messages: ConversationMessage[];
+  page: number;
+  limit: number;
+  total: number;
+};
+
+export type SendConversationMessageResponse = {
+  message_id: string;
+  provider: string;
+  external_message_id: string;
+  status: string;
+  error?: string;
+};

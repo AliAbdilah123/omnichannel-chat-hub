@@ -2,8 +2,12 @@ import type {
   AuthUser,
   BaileysSession,
   ChannelsListResponse,
+  ConversationRecord,
+  ConversationMessagesResponse,
+  ConversationsListResponse,
   LoginRequest,
   LoginResponse,
+  SendConversationMessageResponse,
   StartBaileysSessionResponse
 } from './types';
 
@@ -98,4 +102,52 @@ export async function pollBaileysSession(sessionID: string): Promise<BaileysSess
 
 export async function disconnectChannel(channelID: string): Promise<void> {
   await request<void>(`/channels/${channelID}`, { method: 'DELETE' }, requireToken());
+}
+
+export type ConversationQuery = {
+  status?: string;
+  assigned_to?: string;
+  channel?: string;
+  page?: number;
+  limit?: number;
+};
+
+export async function listConversations(query: ConversationQuery): Promise<ConversationsListResponse> {
+  const params = new URLSearchParams();
+  if (query.status) params.set('status', query.status);
+  if (query.assigned_to) params.set('assigned_to', query.assigned_to);
+  if (query.channel) params.set('channel', query.channel);
+  params.set('page', String(query.page ?? 1));
+  params.set('limit', String(query.limit ?? 50));
+  return request<ConversationsListResponse>(`/conversations?${params.toString()}`, { method: 'GET' }, requireToken());
+}
+
+export async function getConversationMessages(conversationID: string, page = 1, limit = 100): Promise<ConversationMessagesResponse> {
+  return request<ConversationMessagesResponse>(
+    `/conversations/${conversationID}/messages?page=${page}&limit=${limit}`,
+    { method: 'GET' },
+    requireToken()
+  );
+}
+
+export type PatchConversationPayload = {
+  status?: string;
+  assigned_to?: string;
+  mark_read?: boolean;
+};
+
+export async function patchConversation(conversationID: string, payload: PatchConversationPayload): Promise<ConversationRecord> {
+  return request<ConversationRecord>(
+    `/conversations/${conversationID}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+    requireToken()
+  );
+}
+
+export async function sendConversationMessage(conversationID: string, body: string): Promise<SendConversationMessageResponse> {
+  return request<SendConversationMessageResponse>(
+    `/conversations/${conversationID}/messages`,
+    { method: 'POST', body: JSON.stringify({ type: 'text', body }) },
+    requireToken()
+  );
 }
