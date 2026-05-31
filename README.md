@@ -110,4 +110,4 @@ The suite runs in-process against a temporary SQLite database and a fake Baileys
 
 - WhatsApp MVP integration must use Baileys, not WhatsApp Business Cloud API.
 - Keep future APIs under `/api/v1/*`.
-- The backend serves only API health in this scaffold; production frontend/nginx wiring can be added in a separate deployment card.
+- Deployment/runbook for production-ish nginx exposure is documented in `deploy/README.md`.
