@@ -144,6 +144,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}
+	_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "auth.login", TargetType: "session", TargetID: token, Metadata: map[string]any{"role": user.Role}})
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(authResponse{Token: token, User: sanitizeUser(user)})
@@ -158,6 +159,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if err := s.repo.DeleteSession(r.Context(), token); err != nil {
 		http.Error(w, "failed to logout", http.StatusInternalServerError)
 		return
+	}
+	if user, ok := userFromContext(r.Context()); ok {
+		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "auth.logout", TargetType: "session", TargetID: token})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -264,6 +268,17 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "failed to update conversation", http.StatusInternalServerError)
 		return
 	}
+	if user, ok := userFromContext(r.Context()); ok {
+		if req.Status != nil {
+			_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "conversation.status_changed", TargetType: "conversation", TargetID: id, Metadata: map[string]any{"status": strings.TrimSpace(*req.Status)}})
+		}
+		if req.AssignedTo != nil {
+			_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "conversation.assignment_changed", TargetType: "conversation", TargetID: id, Metadata: map[string]any{"assigned_to": strings.TrimSpace(*req.AssignedTo)}})
+		}
+		if req.MarkRead {
+			_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "conversation.mark_read", TargetType: "conversation", TargetID: id})
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": conversation.ID, "channel_id": conversation.ChannelID, "status": conversation.Status, "assigned_to": conversation.AssignedTo, "unread_count": conversation.UnreadCount})
 }
@@ -320,6 +335,9 @@ func (s *Server) handleStartBaileysSession(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "failed to create channel", http.StatusInternalServerError)
 		return
 	}
+	if user, ok := userFromContext(r.Context()); ok {
+		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "channel.connect", TargetType: "channel", TargetID: channelID, Metadata: map[string]any{"provider": "whatsapp_baileys", "session_id": sessionID}})
+	}
 	qrCode := "mock-qr-" + sessionID
 	if err := s.repo.CreateChannelSession(r.Context(), ChannelSession{ID: sessionID, ChannelID: channelID, Provider: "whatsapp_baileys", Status: "qr_pending", QRCode: qrCode}); err != nil {
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
@@ -357,6 +375,9 @@ func (s *Server) handleDisconnectChannel(w http.ResponseWriter, r *http.Request)
 	if err := s.repo.DisconnectChannel(r.Context(), channelID); err != nil {
 		http.Error(w, "failed to disconnect channel", http.StatusInternalServerError)
 		return
+	}
+	if user, ok := userFromContext(r.Context()); ok {
+		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: "user", ActorID: user.Email, Action: "channel.disconnect", TargetType: "channel", TargetID: channelID})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

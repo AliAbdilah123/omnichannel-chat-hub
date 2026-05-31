@@ -81,6 +81,7 @@ func (s *Server) handleSendConversationMessage(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to persist outbound message", http.StatusInternalServerError)
 		return
 	}
+	actorType, actorID := auditActorFromContext(r.Context())
 
 	chatID := conversation.ExternalID
 	prefix := channel.ExternalID + ":"
@@ -90,6 +91,7 @@ func (s *Server) handleSendConversationMessage(w http.ResponseWriter, r *http.Re
 	externalID, err := s.sendBaileysText(r.Context(), channel.ExternalID, message.ID, chatID, req.Body)
 	if err != nil {
 		failed, markErr := s.repo.MarkOutboundMessageFailed(r.Context(), message.ID, err.Error())
+		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: actorType, ActorID: actorID, Action: "outbound.send_failed", TargetType: "message", TargetID: message.ID, Metadata: map[string]any{"provider": message.Provider, "conversation_id": conversation.ID, "error": err.Error()}})
 		if markErr != nil {
 			http.Error(w, "worker send failed and status update failed", http.StatusInternalServerError)
 			return
@@ -103,6 +105,7 @@ func (s *Server) handleSendConversationMessage(w http.ResponseWriter, r *http.Re
 		http.Error(w, "worker sent but status update failed", http.StatusInternalServerError)
 		return
 	}
+	_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{ActorType: actorType, ActorID: actorID, Action: "outbound.send", TargetType: "message", TargetID: sent.ID, Metadata: map[string]any{"provider": sent.Provider, "conversation_id": conversation.ID, "external_message_id": sent.ExternalID}})
 	writeJSON(w, http.StatusOK, outboundSendResponse{MessageID: sent.ID, Provider: sent.Provider, ExternalMessageID: sent.ExternalID, Status: sent.Status})
 }
 

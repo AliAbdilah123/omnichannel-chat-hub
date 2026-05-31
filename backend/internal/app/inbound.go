@@ -46,19 +46,19 @@ func (s *Server) handleBaileysInternalWebhook(w http.ResponseWriter, r *http.Req
 	defer r.Body.Close()
 	var raw json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
-		_ = s.repo.LogAudit(r.Context(), "webhook.invalid_payload", map[string]any{"provider": whatsappBaileysProvider, "error": "invalid json"})
+		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{Action: "webhook.invalid_payload", TargetType: "webhook_event", Metadata: map[string]any{"provider": whatsappBaileysProvider, "error": "invalid json"}})
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
 
 	var event baileysInternalEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
-		_ = s.repo.LogAudit(r.Context(), "webhook.invalid_payload", map[string]any{"provider": whatsappBaileysProvider, "error": err.Error()})
+		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{Action: "webhook.invalid_payload", TargetType: "webhook_event", Metadata: map[string]any{"provider": whatsappBaileysProvider, "error": err.Error(), "payload": string(raw)}})
 		http.Error(w, "invalid payload", http.StatusBadRequest)
 		return
 	}
 	if err := validateBaileysEvent(event); err != nil {
-		_ = s.repo.LogAudit(r.Context(), "webhook.invalid_payload", map[string]any{"provider": whatsappBaileysProvider, "event_id": event.EventID, "error": err.Error()})
+		_ = s.repo.LogAuditEvent(r.Context(), AuditEntry{Action: "webhook.invalid_payload", TargetType: "webhook_event", Metadata: map[string]any{"provider": whatsappBaileysProvider, "event_id": event.EventID, "error": err.Error(), "payload": string(raw)}})
 		http.Error(w, "invalid payload: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -250,21 +250,6 @@ func createWebhookEventIfNotExistsTx(ctx context.Context, tx *sql.Tx, e WebhookE
 		return false, fmt.Errorf("create webhook event rows affected: %w", err)
 	}
 	return affected == 1, nil
-}
-
-func (r *Repository) LogAudit(ctx context.Context, action string, metadata map[string]any) error {
-	metadataJSON, err := json.Marshal(metadata)
-	if err != nil {
-		return fmt.Errorf("marshal audit metadata: %w", err)
-	}
-	_, err = r.db.ExecContext(ctx, `
-		INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata)
-		VALUES (lower(hex(randomblob(16))), 'system', NULL, ?, 'webhook_event', NULL, ?)
-	`, action, string(metadataJSON))
-	if err != nil {
-		return fmt.Errorf("log audit: %w", err)
-	}
-	return nil
 }
 
 func newEntityID(ctx context.Context, tx *sql.Tx) (string, error) {
