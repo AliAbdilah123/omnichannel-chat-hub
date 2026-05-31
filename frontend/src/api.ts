@@ -1,4 +1,11 @@
-import type { AuthUser, LoginRequest, LoginResponse } from './types';
+import type {
+  AuthUser,
+  BaileysSession,
+  ChannelsListResponse,
+  LoginRequest,
+  LoginResponse,
+  StartBaileysSessionResponse
+} from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
 const AUTH_TOKEN_KEY = 'och.auth.token';
@@ -47,6 +54,14 @@ export const tokenStore = {
   }
 };
 
+function requireToken(): string {
+  const token = tokenStore.read();
+  if (!token) {
+    throw new Error('You must be signed in to perform this action.');
+  }
+  return token;
+}
+
 export async function login(payload: LoginRequest): Promise<LoginResponse> {
   return request<LoginResponse>('/auth/login', {
     method: 'POST',
@@ -60,4 +75,27 @@ export async function fetchMe(token: string): Promise<AuthUser> {
 
 export async function logout(token: string): Promise<void> {
   await request<void>('/auth/logout', { method: 'POST' }, token);
+}
+
+export async function listChannels(): Promise<ChannelsListResponse> {
+  return request<ChannelsListResponse>('/channels', { method: 'GET' }, requireToken());
+}
+
+export async function startBaileysSession(displayName: string): Promise<StartBaileysSessionResponse> {
+  return request<StartBaileysSessionResponse>(
+    '/channels/whatsapp-baileys/session/start',
+    {
+      method: 'POST',
+      body: JSON.stringify({ display_name: displayName })
+    },
+    requireToken()
+  );
+}
+
+export async function pollBaileysSession(sessionID: string): Promise<BaileysSession> {
+  return request<BaileysSession>(`/channels/whatsapp-baileys/session/${sessionID}`, { method: 'GET' }, requireToken());
+}
+
+export async function disconnectChannel(channelID: string): Promise<void> {
+  await request<void>(`/channels/${channelID}`, { method: 'DELETE' }, requireToken());
 }

@@ -25,3 +25,26 @@ export type NavChannel = {
   label: string;
   status: 'active' | 'inactive';
 };
+
+export type ChannelRecord = {
+  id: string;
+  provider: string;
+  display_name: string;
+  status: string;
+};
+
+export type ChannelsListResponse = {
+  channels: ChannelRecord[];
+};
+
+export type BaileysSession = {
+  id: string;
+  status: 'qr_pending' | 'connected' | 'disconnected' | 'error' | string;
+  qr_code: string;
+  poll_url: string;
+};
+
+export type StartBaileysSessionResponse = {
+  channel: ChannelRecord;
+  session: BaileysSession;
+};

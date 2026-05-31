@@ -1,7 +1,12 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { disconnectChannel, listChannels, pollBaileysSession, startBaileysSession } from './api';
 import { AuthProvider, useAuth } from './auth';
 import { navChannelsFixture } from './fixtures';
-import type { ChannelProvider } from './types';
+import type { BaileysSession, ChannelProvider } from './types';
+
+const LAST_WA_SESSION_KEY = 'och.whatsapp.lastSession';
+
+type ConnectionState = 'idle' | 'connecting' | 'qr_pending' | 'connected' | 'disconnected' | 'error';
 
 function providerClass(provider: ChannelProvider): string {
   return `channel-badge channel-${provider}`;
@@ -68,11 +73,172 @@ function LoginScreen() {
   );
 }
 
-function EmptyState() {
+function WhatsAppConnectionPanel() {
+  const [displayName, setDisplayName] = useState('Support WhatsApp');
+  const [channelID, setChannelID] = useState<string | null>(null);
+  const [session, setSession] = useState<BaileysSession | null>(null);
+  const [state, setState] = useState<ConnectionState>('idle');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastPollAt, setLastPollAt] = useState<string | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const clearPollTimer = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  const loadChannelSnapshot = async () => {
+    const listed = await listChannels();
+    const whatsapp = listed.channels.find((c) => c.provider === 'whatsapp_baileys');
+    if (whatsapp) {
+      setChannelID(whatsapp.id);
+      setDisplayName(whatsapp.display_name || 'Support WhatsApp');
+      setState(whatsapp.status === 'active' ? 'connected' : 'disconnected');
+    } else {
+      setChannelID(null);
+      setSession(null);
+      setState('idle');
+      window.localStorage.removeItem(LAST_WA_SESSION_KEY);
+    }
+  };
+
+  const schedulePoll = (sessionID: string, delayMs: number) => {
+    clearPollTimer();
+    pollTimerRef.current = window.setTimeout(async () => {
+      try {
+        const next = await pollBaileysSession(sessionID);
+        setSession(next);
+        setLastPollAt(new Date().toISOString());
+        if (next.status === 'connected') {
+          setState('connected');
+        } else if (next.status === 'disconnected') {
+          setState('disconnected');
+        } else if (next.status === 'error') {
+          setState('error');
+          setError('Session entered error state. Start a new session to reconnect.');
+        } else {
+          setState('qr_pending');
+        }
+        const nextDelay = next.status === 'connected' ? 6000 : 3000;
+        schedulePoll(sessionID, nextDelay);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Polling failed.');
+        schedulePoll(sessionID, 5000);
+      }
+    }, delayMs);
+  };
+
+  useEffect(() => {
+    loadChannelSnapshot().catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : 'Unable to load channels.');
+      setState('error');
+    });
+
+    const existingSessionID = window.localStorage.getItem(LAST_WA_SESSION_KEY);
+    if (existingSessionID) {
+      schedulePoll(existingSessionID, 500);
+    }
+
+    return () => clearPollTimer();
+  }, []);
+
+  const start = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!displayName.trim()) {
+      setError('Display name is required.');
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    setState('connecting');
+    try {
+      const started = await startBaileysSession(displayName.trim());
+      setChannelID(started.channel.id);
+      setSession(started.session);
+      window.localStorage.setItem(LAST_WA_SESSION_KEY, started.session.id);
+      setLastPollAt(new Date().toISOString());
+      setState(started.session.status === 'connected' ? 'connected' : 'qr_pending');
+      schedulePoll(started.session.id, 2000);
+    } catch (err: unknown) {
+      setState('error');
+      setError(err instanceof Error ? err.message : 'Unable to start session.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async () => {
+    if (!channelID) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await disconnectChannel(channelID);
+      clearPollTimer();
+      setState('disconnected');
+      setSession((prev) => (prev ? { ...prev, status: 'disconnected' } : prev));
+      await loadChannelSnapshot();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to disconnect channel.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stateClass = `status-pill status-${state}`;
+
   return (
-    <section className="panel">
-      <h2>Inbox</h2>
-      <p className="muted">No conversations yet. Connect a channel and wait for inbound messages.</p>
+    <section className="panel" aria-live="polite">
+      <h2>WhatsApp (Baileys) Connection</h2>
+      <p className="muted">Start a session, scan the QR code in WhatsApp, and keep this tab open while status polling runs.</p>
+
+      <div className="connection-meta">
+        <span className={stateClass}>{state.replace('_', ' ')}</span>
+        {channelID ? <span className="mono">channel: {channelID}</span> : null}
+        {session?.id ? <span className="mono">session: {session.id}</span> : null}
+      </div>
+
+      {(state === 'idle' || state === 'disconnected' || state === 'error') && (
+        <form className="inline-form" onSubmit={start}>
+          <label htmlFor="wa-display-name">Display name</label>
+          <input
+            id="wa-display-name"
+            value={displayName}
+            onChange={(event) => setDisplayName(event.target.value)}
+            placeholder="Support WhatsApp"
+            disabled={busy}
+            required
+          />
+          <button className="primary-button" type="submit" disabled={busy}>
+            {busy ? 'Starting…' : 'Start session'}
+          </button>
+        </form>
+      )}
+
+      {session?.qr_code && state !== 'connected' && state !== 'disconnected' ? (
+        <div className="qr-wrap">
+          <p className="section-label">Scan this QR in WhatsApp</p>
+          <pre className="qr-code">{session.qr_code}</pre>
+        </div>
+      ) : null}
+
+      {lastPollAt ? <p className="muted compact">Last poll: {new Date(lastPollAt).toLocaleTimeString()}</p> : null}
+
+      <div className="panel-actions">
+        <button type="button" className="secondary-button" onClick={() => loadChannelSnapshot()} disabled={busy}>
+          Refresh status
+        </button>
+        <button type="button" className="secondary-button danger" onClick={disconnect} disabled={busy || !channelID}>
+          {busy ? 'Working…' : 'Disconnect'}
+        </button>
+      </div>
+
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
     </section>
   );
 }
@@ -91,9 +257,9 @@ function AppShell() {
       <aside className="sidebar" aria-label="Primary navigation">
         <h1>Omnichannel</h1>
         <nav>
-          <a href="#" className="nav-item active" aria-current="page">Inbox</a>
+          <a href="#" className="nav-item">Inbox</a>
           <a href="#" className="nav-item">Contacts</a>
-          <a href="#" className="nav-item">Settings</a>
+          <a href="#" className="nav-item active" aria-current="page">Settings</a>
         </nav>
         <div className="channel-list" aria-label="Channel status">
           <p className="section-label">Channels · {channelSummary}</p>
@@ -129,7 +295,7 @@ function AppShell() {
         </header>
 
         <main className="content" aria-live="polite">
-          <EmptyState />
+          <WhatsAppConnectionPanel />
         </main>
       </div>
     </div>

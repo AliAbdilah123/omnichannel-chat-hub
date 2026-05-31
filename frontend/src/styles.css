@@ -235,7 +235,87 @@ nav {
 
 .panel {
   width: 100%;
-  max-width: 720px;
+  max-width: 860px;
+}
+
+.connection-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+.status-pill {
+  text-transform: capitalize;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.status-idle,
+.status-disconnected {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.status-connecting,
+.status-qr_pending {
+  background: rgba(56, 157, 255, 0.16);
+  border-color: rgba(56, 157, 255, 0.45);
+  color: #c6e9ff;
+}
+
+.status-connected {
+  background: rgba(37, 211, 102, 0.17);
+  border-color: rgba(37, 211, 102, 0.5);
+  color: #b2f8cf;
+}
+
+.status-error {
+  background: rgba(243, 141, 141, 0.15);
+  border-color: rgba(243, 141, 141, 0.45);
+  color: #ffd3d3;
+}
+
+.inline-form {
+  display: grid;
+  gap: 0.65rem;
+  margin-bottom: 1rem;
+}
+
+.qr-wrap {
+  margin-top: 0.8rem;
+}
+
+.qr-code {
+  margin: 0.45rem 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.8rem;
+  background: #0b1422;
+  color: #d6f4df;
+  font-size: 0.78rem;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.danger {
+  border-color: rgba(243, 141, 141, 0.5);
+  color: #ffd3d3;
 }
 
 .state-title {
